@@ -184,3 +184,29 @@ describe('browser pod helpers', () => {
     await expect(podOver(quiet).ready(50)).rejects.toThrow(/did not start/);
   });
 });
+
+test('stop rejects active and queued commands while a file write is still pending', async () => {
+  const entered = Promise.withResolvers();
+  const blocked = Promise.withResolvers();
+  const typed = [];
+  const pod = podOver({
+    add_listener() {},
+    create_file() { entered.resolve(); return blocked.promise; },
+    serial0_send(line) { typed.push(line); },
+  });
+  const active = pod.run('echo active').catch((error) => error.message);
+  await entered.promise;
+  const queued = pod.run('echo queued').catch((error) => error.message);
+  try {
+    await pod.stop();
+    const results = await Promise.race([
+      Promise.all([active, queued]),
+      new Promise((resolve) => setImmediate(() => resolve('still pending'))),
+    ]);
+    expect(results).toEqual(['this browser pod has stopped', 'this browser pod has stopped']);
+  } finally {
+    blocked.resolve();
+    await Promise.all([active, queued]);
+  }
+  expect(typed).toEqual([]);
+})

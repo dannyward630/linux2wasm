@@ -46,6 +46,7 @@ export function podOver(engine) {
   const waiters = new Set();
   let n = 0;
   let queue = Promise.resolve();
+  const pending = new Set();
   let shutdown;
   const stopped = () => new Error('this browser pod has stopped');
   const checkRunning = () => {
@@ -80,12 +81,18 @@ export function podOver(engine) {
     engine.serial0_send(`${line}\n`);
   };
   const one = (job) => {
-    const next = queue.then(() => {
-      checkRunning();
-      return job();
+    if (shutdown) return Promise.reject(stopped());
+    return new Promise((resolve, reject) => {
+      pending.add(reject);
+      const next = queue.then(() => {
+        checkRunning();
+        return job();
+      });
+      queue = next.then(
+        (value) => { pending.delete(reject); resolve(value); },
+        (error) => { pending.delete(reject); reject(error); },
+      );
     });
-    queue = next.catch(() => {});
-    return next;
   };
   const file = (name) => engine.read_file(`/.pod/${name}`).catch(() => new Uint8Array());
 
@@ -147,6 +154,8 @@ export function podOver(engine) {
       if (!shutdown) {
         shutdown = Promise.resolve().then(() => engine.destroy?.()).catch(() => {});
         for (const waiter of waiters) waiter.finish(false, stopped());
+        for (const reject of pending) reject(stopped());
+        pending.clear();
       }
       return shutdown;
     },
